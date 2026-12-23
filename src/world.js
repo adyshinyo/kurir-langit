@@ -12,21 +12,26 @@ export function makeRng(seed) {
   };
 }
 
+const skyCache = new Map();
+function skyGradient(ctx, horizon, airport, night) {
+  const key = `${night ? 'malam' : airport.time + airport.sky.join()}:${Math.round(horizon)}`;
+  if (!skyCache.has(key)) {
+    const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+    if (night) {
+      sky.addColorStop(0, '#06122b'); sky.addColorStop(0.7, '#12315e'); sky.addColorStop(1, '#2a4a7a');
+    } else if (airport.time === 'senja') {
+      sky.addColorStop(0, '#3d7ac2'); sky.addColorStop(0.55, '#f2a65a'); sky.addColorStop(1, '#ffe3b3');
+    } else {
+      sky.addColorStop(0, airport.sky[0]); sky.addColorStop(1, airport.sky[1]);
+    }
+    skyCache.set(key, sky);
+  }
+  return skyCache.get(key);
+}
+let sunGlow = null, sunGlowKey = '';
 export function drawSky(ctx, w, h, airport, night, t) {
   const horizon = h * 0.58;
-  const sky = ctx.createLinearGradient(0, 0, 0, horizon);
-  if (night) {
-    sky.addColorStop(0, '#06122b');
-    sky.addColorStop(0.7, '#12315e');
-    sky.addColorStop(1, '#2a4a7a');
-  } else if (airport.time === 'senja') {
-    sky.addColorStop(0, '#3d7ac2');
-    sky.addColorStop(0.55, '#f2a65a');
-    sky.addColorStop(1, '#ffe3b3');
-  } else {
-    sky.addColorStop(0, airport.sky[0]);
-    sky.addColorStop(1, airport.sky[1]);
-  }
+  const sky = skyGradient(ctx, horizon, airport, night);
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, w, horizon + 2);
   if (night) {
@@ -47,11 +52,15 @@ export function drawSky(ctx, w, h, airport, night, t) {
   } else {
     const sunX = airport.time === 'senja' ? w * 0.78 : w * 0.84;
     const sunY = airport.time === 'senja' ? horizon - 66 : h * 0.13;
-    const glow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 150);
-    glow.addColorStop(0, 'rgba(255,246,200,0.95)');
-    glow.addColorStop(0.25, 'rgba(255,224,140,0.55)');
-    glow.addColorStop(1, 'rgba(255,224,140,0)');
-    ctx.fillStyle = glow;
+    const gk = Math.round(sunX) + ':' + Math.round(sunY);
+    if (sunGlowKey !== gk) {
+      sunGlow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 150);
+      sunGlow.addColorStop(0, 'rgba(255,246,200,0.95)');
+      sunGlow.addColorStop(0.25, 'rgba(255,224,140,0.55)');
+      sunGlow.addColorStop(1, 'rgba(255,224,140,0)');
+      sunGlowKey = gk;
+    }
+    ctx.fillStyle = sunGlow;
     ctx.fillRect(sunX - 160, sunY - 160, 320, 320);
     ctx.fillStyle = '#fff3c4';
     ctx.beginPath(); ctx.arc(sunX, sunY, 30, 0, Math.PI * 2); ctx.fill();

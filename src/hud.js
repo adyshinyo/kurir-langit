@@ -3,24 +3,26 @@ import { headingLabel } from './data.js';
 import { roundRect } from './logo.js';
 import { clamp } from './game.js';
 
-export function drawFlightHud(ctx, w, h, state, view) {
+export function drawFlightHud(ctx, w, h, state, view, opts = {}) {
   const airport = state.airport;
   // Panel kiri atas: ALT / SPD / HDG besar terbaca
   panel(ctx, 16, 14, 276, 104);
   ctx.textAlign = 'left';
   hudValue(ctx, 30, 44, 'ALT', `${Math.round(state.altitude)}`, 'ft');
-  hudValue(ctx, 118, 44, 'SPD', `${Math.round(state.speed)}`, 'kt');
+  // SPD zona aman saat final: hijau pas, kuning hati-hati, merah bahaya.
+  const ideal = state.plane.cruise * 0.78;
+  const spdDiff = Math.abs(state.speed - ideal);
+  const spdColor = state.distance >= 2600 ? '#ffffff'
+    : spdDiff <= 18 ? '#2ee66b' : spdDiff <= 38 ? '#ffd43b' : '#ff5a5a';
+  hudValue(ctx, 118, 44, 'SPD', `${Math.round(state.speed)}`, 'kt', spdColor);
   hudValue(ctx, 202, 44, 'HDG', `${String(Math.round((state.heading % 360 + 360) % 360)).padStart(3, '0')}°`, headingLabel(state.heading));
-  // Vertical speed + throttle bar
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '700 12px Arial';
-  ctx.fillText(`VS ${state.verticalSpeed >= 0 ? '+' : ''}${Math.round(state.verticalSpeed * 6)} fpm`, 30, 78);
-  ctx.fillText('THR', 150, 78);
-  bar(ctx, 186, 68, 88, 11, state.throttle, '#ffb020');
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '700 12px Arial';
-  ctx.fillText(`ANGIN ${state.windGust > 2 ? '→' : state.windGust < -2 ? '←' : '•'} ${Math.round(state.wind)} kt`, 30, 100);
-  ctx.fillText(state.weather.toUpperCase(), 150, 100);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.font = `800 ${opts.bigText ? 16 : 14}px Arial`;
+  ctx.fillText(`VS ${state.verticalSpeed >= 0 ? '+' : ''}${Math.round(state.verticalSpeed * 6)}`, 30, 80);
+  ctx.fillText('GAS', 138, 80);
+  bar(ctx, 182, 69, 92, 12, state.throttle, '#ffb020');
+  ctx.fillText(`ANGIN ${state.windGust > 2 ? '→' : state.windGust < -2 ? '←' : '•'} ${Math.round(state.wind)}kt`, 30, 104);
+  ctx.fillText(state.weather === 'hujan' ? 'HUJAN' : state.weather === 'berawan' ? 'BERAWAN' : 'CERAH', 138, 104);
 
   // Panel kanan atas: tujuan, jarak, skor, ring
   panel(ctx, w - 268, 14, 252, 104);
@@ -41,24 +43,39 @@ export function drawFlightHud(ctx, w, h, state, view) {
 
   // Fuel + hull kiri bawah (di kokpit cukup instrumen dashboard)
   if (view !== 'cockpit') {
-  panel(ctx, 16, h - 92, 240, 80);
+  panel(ctx, 176, h - 76, 216, 62);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = '800 13px Arial';
-  ctx.fillText('BAHAN BAKAR', 30, h - 66);
+  ctx.font = '800 15px Arial';
+  ctx.fillText('BBM', 184, h - 46);
+  bar(ctx, 226, h - 58, 120, 12, state.fuel / 100, state.fuel < 22 ? '#ff4040' : '#2ee66b');
   ctx.textAlign = 'right';
-  ctx.fillText(`${Math.round(state.fuel)}%`, 242, h - 66);
+  ctx.fillText(`${Math.round(state.fuel)}%`, 382, h - 46);
   ctx.textAlign = 'left';
-  bar(ctx, 30, h - 58, 212, 11, state.fuel / 100, state.fuel < 22 ? '#ff4040' : '#2ee66b');
-  ctx.fillText('BADAN PESAWAT', 30, h - 32);
+  ctx.fillText('BDN', 184, h - 22);
+  bar(ctx, 226, h - 34, 120, 12, state.hull / state.plane.hull, state.hull < 40 ? '#ff4040' : '#4db2ff');
   ctx.textAlign = 'right';
-  ctx.fillText(`${Math.round(state.hull)}%`, 242, h - 32);
+  ctx.fillText(`${Math.round(state.hull)}%`, 382, h - 22);
   ctx.textAlign = 'left';
-  bar(ctx, 30, h - 24, 212, 11, state.hull / state.plane.hull, state.hull < 40 ? '#ff4040' : '#4db2ff');
   }
 
-  // Kompas strip tengah atas
-  drawCompassStrip(ctx, w / 2, 30, state.heading);
+  // Kompas strip tengah atas (ramping)
+  drawCompassStrip(ctx, w / 2, 28, state.heading);
+  // Progress rute: garis + pesawat bergerak + bandara tujuan
+  {
+    const px0 = w / 2 - 210, px1 = w / 2 + 210, py = 66;
+    const prog = Math.max(0, Math.min(1, state.travelled / airport.distance));
+    ctx.fillStyle = 'rgba(6,34,72,0.66)';
+    roundRect(ctx, px0 - 14, py - 13, (px1 - px0) + 28, 26, 13); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(px0, py); ctx.lineTo(px1, py); ctx.stroke();
+    ctx.strokeStyle = '#2ee66b';
+    ctx.beginPath(); ctx.moveTo(px0, py); ctx.lineTo(px0 + (px1 - px0) * prog, py); ctx.stroke();
+    ctx.font = '15px Arial'; ctx.textAlign = 'center';
+    ctx.fillText('✈', px0 + (px1 - px0) * prog, py + 5);
+    ctx.fillStyle = '#ffd43b'; ctx.font = '900 13px Arial';
+    ctx.fillText(airport.code, px1 + 2, py - 16 + 13);
+  }
 
   // Indikator glide path + garis tengah saat final
   if (state.distance < 2600 && state.phase === 'flying') {
@@ -88,16 +105,17 @@ export function drawFlightHud(ctx, w, h, state, view) {
   if (state.message && state.messageTimer > 0) {
     ctx.save();
     ctx.globalAlpha = Math.min(1, state.messageTimer);
-    ctx.font = '900 30px Arial';
+    ctx.font = '900 23px Arial';
     ctx.textAlign = 'center';
-    const tw = ctx.measureText(state.message).width + 44;
-    panel(ctx, w / 2 - tw / 2, h * 0.2 - 30, tw, 52, 'rgba(6,44,92,0.82)');
+    const tw = Math.min(w - 80, ctx.measureText(state.message).width + 40);
+    panel(ctx, w / 2 - tw / 2, 142, tw, 42, 'rgba(6,44,92,0.82)');
     ctx.fillStyle = '#ffe066';
-    ctx.fillText(state.message, w / 2, h * 0.2 + 6);
+    ctx.fillText(state.message, w / 2, 170);
     ctx.restore();
   }
 
-  // Label view
+  // Label view: hanya 2 detik setelah ganti POV
+  if (!(opts.viewLabelTimer > 0)) return;
   ctx.fillStyle = 'rgba(6,44,92,0.72)';
   roundRect(ctx, w / 2 - 118, h - 44, 236, 32, 16);
   ctx.fill();
@@ -110,24 +128,20 @@ export function drawFlightHud(ctx, w, h, state, view) {
 
 function panel(ctx, x, y, w, h, fill = 'rgba(6,34,72,0.78)') {
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 10;
-  ctx.shadowOffsetY = 3;
   ctx.fillStyle = fill;
   roundRect(ctx, x, y, w, h, 14);
   ctx.fill();
-  ctx.shadowColor = 'transparent';
   ctx.strokeStyle = 'rgba(126,200,247,0.55)';
   ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.restore();
 }
 
-function hudValue(ctx, x, y, label, value, unit) {
+function hudValue(ctx, x, y, label, value, unit, color = '#ffffff') {
   ctx.fillStyle = '#7ec8f7';
   ctx.font = '800 12px Arial';
   ctx.fillText(label, x, y - 18);
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = color;
   ctx.font = '900 24px "Courier New", monospace';
   ctx.fillText(value, x, y + 8);
   ctx.fillStyle = 'rgba(255,255,255,0.7)';
@@ -150,9 +164,9 @@ function bar(ctx, x, y, w, h, frac, color) {
 
 function drawCompassStrip(ctx, cx, cy, heading) {
   ctx.save();
-  panel(ctx, cx - 170, cy - 18, 340, 40, 'rgba(6,34,72,0.66)');
+  panel(ctx, cx - 140, cy - 16, 280, 36, 'rgba(6,34,72,0.66)');
   ctx.beginPath();
-  roundRect(ctx, cx - 170, cy - 18, 340, 40, 14);
+  roundRect(ctx, cx - 140, cy - 16, 280, 36, 14);
   ctx.clip();
   ctx.textAlign = 'center';
   for (let d = -60; d <= 60; d += 15) {
@@ -186,9 +200,7 @@ export function drawCockpit(ctx, w, h, state, t) {
   ctx.closePath(); ctx.fill();
   ctx.fillRect(0, 0, w, 26);
   // Dashboard
-  const dash = ctx.createLinearGradient(0, dashTop, 0, h);
-  dash.addColorStop(0, '#24344d');
-  dash.addColorStop(1, '#0d1828');
+  const dash = dashGradient(ctx, dashTop, h);
   ctx.fillStyle = dash;
   ctx.beginPath();
   ctx.moveTo(0, h);
@@ -388,4 +400,16 @@ function drawYoke(ctx, x, y, bank, pitch) {
   ctx.fillStyle = '#ff7a1a';
   ctx.beginPath(); ctx.arc(0, 8, 13, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
+}
+
+let _dashGrad = null, _dashKey = '';
+function dashGradient(ctx, top, h) {
+  const key = top + ':' + h;
+  if (_dashKey !== key) {
+    _dashGrad = ctx.createLinearGradient(0, top, 0, h);
+    _dashGrad.addColorStop(0, '#24344d');
+    _dashGrad.addColorStop(1, '#0d1828');
+    _dashKey = key;
+  }
+  return _dashGrad;
 }

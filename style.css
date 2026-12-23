@@ -1,26 +1,14 @@
-html, body {
-  margin: 0;
-  height: 100%;
-  overflow: hidden;
-  background: #062c5c;
-  font-family: Arial, Helvetica, sans-serif;
-}
-#game {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  display: block;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-#status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
+html, body { margin:0; height:100%; overflow:hidden; background:#04182e; font-family:Arial,Helvetica,sans-serif; }
+/* Letterbox 16:9: tidak melar di 19,5:9, tidak gepeng portrait. Canvas internal
+   tidak di-resize saat main -> anti-kedip. */
+#game { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%);
+  width:min(100vw, calc(100dvh * 16 / 9)); height:min(100dvh, calc(100vw * 9 / 16));
+  display:block; touch-action:none; user-select:none; -webkit-user-select:none;
+  -webkit-tap-highlight-color:transparent; background:#062c5c; }
+#rotate { display:none; position:fixed; inset:0; z-index:10; background:#04182e; color:#fff;
+  text-align:center; align-items:center; justify-content:center; flex-direction:column; gap:14px; padding:24px; }
+#rotate .icon { font-size:64px; animation:tilt 1.6s ease-in-out infinite; }
+#rotate h1 { margin:0; font-size:26px; } #rotate p { margin:0; font-size:17px; color:#a8dcff; }
+@keyframes tilt { 0%,100%{transform:rotate(0)} 50%{transform:rotate(90deg)} }
+@media (orientation:portrait) { #rotate { display:flex; } }
+#status { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

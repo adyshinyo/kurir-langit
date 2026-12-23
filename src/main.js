@@ -60,6 +60,17 @@ const app = {
   tutorialDone: !!prefs.tutorialDone,
   renderScale: 1,
   tutorialTimer: 0,
+  touch: { naik: false, turun: false, gas: false, rem: false },
+  holdZones: [],
+  touchPointers: new Map(),
+  viewLabelTimer: 0,
+  atcText: '',
+  atcTimer: 0,
+  stormWarnCooldown: 0,
+  pauseTime: 0,
+  hideHud: false,
+  padPrev: {},
+  routeStars: (() => { try { return JSON.parse(localStorage.getItem('kurir-langit-route-stars') || '{}'); } catch { return {}; } })(),
 };
 
 function selected() {
@@ -83,16 +94,32 @@ function startFlight() {
   app.endSaved = false;
   app.confettiDone = false;
   app.tutorialTimer = app.tutorialDone ? 0 : 6;
+  app.touch = { naik: false, turun: false, gas: false, rem: false };
+  app.atcText = ''; app.atcTimer = 0; app.hideHud = false;
   audio.ensureStarted();
   if (app.music) audio.startMusic();
   audio.speakPilot(pilot, `${pilot.line} Rute ${airport.name}, paket siap diantar.`);
   setTimeout(() => audio.speakAtc(airport.atc), 2600);
-  announce(`Terbang ke ${airport.name}. Tahan untuk naik, lepas untuk turun.`);
+  announce(`Terbang ke ${airport.name}. Tombol NAIK TURUN GAS REM di layar.`);
 }
 
 function announce(text) {
   if (statusEl) statusEl.textContent = text;
 }
+
+function enterPause() {
+  if (app.screen !== 'flying') return;
+  app.screen = 'paused';
+  app.pauseTime = app.time;
+  app.pointerHold = false;
+  app.touch = { naik: false, turun: false, gas: false, rem: false };
+  audio.setFlightSound(0, 0, false);
+  try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch { /* abaikan */ }
+}
+function resumeFlight() { if (app.screen === 'paused') { app.screen = 'flying'; audio.ensureStarted(); } }
+// Auto-pause: tab disembunyikan / pindah aplikasi / jendela blur.
+document.addEventListener('visibilitychange', () => { if (document.hidden) enterPause(); });
+window.addEventListener('blur', () => enterPause());
 
 // ---------- Input ----------
 window.addEventListener('keydown', (e) => {
@@ -100,9 +127,8 @@ window.addEventListener('keydown', (e) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   audio.ensureStarted();
   if (e.code === 'KeyV' && app.screen === 'flying') cycleView();
-  if ((e.code === 'KeyP' || e.code === 'Escape') && (app.screen === 'flying' || app.screen === 'paused')) {
-    app.screen = app.screen === 'flying' ? 'paused' : 'flying';
-  }
+  if ((e.code === 'KeyP' || e.code === 'Escape') && app.screen === 'flying') enterPause();
+  else if ((e.code === 'KeyP' || e.code === 'Escape') && app.screen === 'paused') resumeFlight();
   if (e.code === 'Enter' && app.screen === 'menu') startFlight();
   if (e.code === 'Escape' && app.screen === 'menu' && app.menuPanel) app.menuPanel = null;
   if (e.code === 'KeyR' && app.screen === 'ended') startFlight();
@@ -124,6 +150,15 @@ canvas.addEventListener('pointerdown', (e) => {
   audio.ensureStarted();
   const p = canvasPoint(e);
   app.pointerX = p.x;
+  if (app.screen === 'flying') {
+    for (const z of app.holdZones) {
+      if (Math.hypot(p.x - z.x, p.y - z.y) <= z.r + 8) {
+        app.touch[z.key] = true;
+        app.touchPointers.set(e.pointerId, z.key);
+        return;
+      }
+    }
+  }
   for (const b of [...app.buttons].reverse()) {
     if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
       audio.click();
@@ -133,62 +168,109 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (app.screen === 'flying') app.pointerHold = true;
 });
-window.addEventListener('pointerup', () => { app.pointerHold = false; });
+function releasePointer(e) {
+  app.pointerHold = false;
+  const key = app.touchPointers.get(e.pointerId);
+  if (key) { app.touch[key] = false; app.touchPointers.delete(e.pointerId); }
+}
+window.addEventListener('pointerup', releasePointer);
+window.addEventListener('pointercancel', releasePointer);
 canvas.addEventListener('pointermove', (e) => { app.pointerX = canvasPoint(e).x; });
 canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
 
 function cycleView() {
   const order = ['chase', 'cockpit', 'tower'];
   app.view = order[(order.indexOf(app.view) + 1) % order.length];
+  app.viewLabelTimer = 2; // label POV hanya tampil 2 detik
   audio.click();
 }
 
+// Gamepad: stick kiri belok/naik-turun, A naik, B turun, RB gas, LB rem,
+// Y ganti POV, Start pause. Edge untuk tombol sekali-tekan.
+function pollGamepad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const gp = [...pads].find(Boolean);
+  if (!gp) return null;
+  const btn = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+  const edge = (name, down) => { const was = !!app.padPrev[name]; app.padPrev[name] = down; return down && !was; };
+  if (edge('start', btn(9))) { if (app.screen === 'flying') enterPause(); else if (app.screen === 'paused') resumeFlight(); }
+  if (edge('y', btn(3)) && app.screen === 'flying') cycleView();
+  const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+  return {
+    climb: btn(0) || ay < -0.45,
+    dive: btn(1) || ay > 0.45,
+    left: btn(14) || ax < -0.45,
+    right: btn(15) || ax > 0.45,
+    throttleUp: btn(5) || btn(7),
+    throttleDown: btn(4) || btn(6),
+    boost: btn(2),
+  };
+}
+
+window.addEventListener('gamepadconnected', () => announce('Controller tersambung. Stick belok, A naik, B turun, RB gas, LB rem, Start pause.'));
 function readInput() {
   const k = app.keys;
+  const t = app.touch;
   const mouseSteer = app.pointerHold ? (app.pointerX - W / 2) / (W / 2) : 0;
+  const gp = pollGamepad() || {};
   return {
-    climb: !!(k.Space || k.ArrowUp || k.KeyW || app.pointerHold),
-    dive: !!(k.ArrowDown || k.KeyS),
-    left: !!(k.ArrowLeft || k.KeyA || mouseSteer < -0.42),
-    right: !!(k.ArrowRight || k.KeyD || mouseSteer > 0.42),
-    throttleUp: !!k.ShiftLeft || !!k.ShiftRight || !!k.Equal,
-    throttleDown: !!k.ControlLeft || !!k.Minus,
-    boost: !!k.KeyB,
+    climb: !!(k.Space || k.ArrowUp || k.KeyW || app.pointerHold || t.naik || gp.climb),
+    dive: !!(k.ArrowDown || k.KeyS || t.turun || gp.dive),
+    left: !!(k.ArrowLeft || k.KeyA || mouseSteer < -0.42 || gp.left),
+    right: !!(k.ArrowRight || k.KeyD || mouseSteer > 0.42 || gp.right),
+    throttleUp: !!k.ShiftLeft || !!k.ShiftRight || !!k.Equal || t.gas || gp.throttleUp,
+    throttleDown: !!k.ControlLeft || !!k.Minus || t.rem || gp.throttleDown,
+    boost: !!k.KeyB || gp.boost,
   };
 }
 
 // ---------- Tombol ----------
+const gradCache = new Map();
+function cachedGrad(kind, h) {
+  const key = kind + ':' + Math.round(h);
+  if (!gradCache.has(key)) {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    if (kind === 'primary') { g.addColorStop(0, '#ffa94d'); g.addColorStop(1, '#f06414'); }
+    else if (kind === 'selected') { g.addColorStop(0, '#4db2ff'); g.addColorStop(1, '#1266c9'); }
+    else { g.addColorStop(0, 'rgba(255,255,255,0.96)'); g.addColorStop(1, 'rgba(219,234,254,0.96)'); }
+    gradCache.set(key, g);
+  }
+  return gradCache.get(key);
+}
 function button(x, y, w, h, label, action, opts = {}) {
   app.buttons.push({ x, y, w, h, action });
   const r = opts.round ?? Math.min(22, h / 2);
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 8;
-  ctx.shadowOffsetY = 3;
-  const grad = ctx.createLinearGradient(x, y, x, y + h);
-  if (opts.primary) { grad.addColorStop(0, '#ffa94d'); grad.addColorStop(1, '#f06414'); }
-  else if (opts.selected) { grad.addColorStop(0, '#4db2ff'); grad.addColorStop(1, '#1266c9'); }
-  else { grad.addColorStop(0, 'rgba(255,255,255,0.96)'); grad.addColorStop(1, 'rgba(219,234,254,0.96)'); }
-  ctx.fillStyle = grad;
-  roundRect(ctx, x, y, w, h, r);
+  ctx.translate(x, y);
+  if (app.screen !== 'flying') { // shadowBlur mahal: matikan saat terbang
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 3;
+  }
+  ctx.fillStyle = cachedGrad(opts.primary ? 'primary' : opts.selected ? 'selected' : 'plain', h);
+  roundRect(ctx, 0, 0, w, h, r);
   ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.strokeStyle = opts.selected ? '#ffe066' : 'rgba(8,58,117,0.55)';
   ctx.lineWidth = opts.selected ? 3.4 : 1.8;
   ctx.stroke();
   ctx.fillStyle = opts.primary || opts.selected ? '#ffffff' : '#083a75';
-  ctx.font = `900 ${Math.round((opts.fontSize || 17) * (app.bigText ? 1.18 : 1))}px Arial`;
+  let fs = Math.round((opts.fontSize || 17) * (app.bigText ? 1.18 : 1));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  ctx.font = `900 ${fs}px Arial`;
+  while (ctx.measureText(label).width > w - 16 && fs > 11) { fs -= 1; ctx.font = `900 ${fs}px Arial`; }
+  ctx.fillText(label, w / 2, h / 2 + 1);
   ctx.restore();
 }
 
 function panelBox(x, y, w, h, fill = 'rgba(255,255,255,0.93)') {
   ctx.save();
-  ctx.shadowColor = 'rgba(6,44,92,0.28)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 4;
+  if (app.screen !== 'flying') {
+    ctx.shadowColor = 'rgba(6,44,92,0.28)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+  }
   ctx.fillStyle = fill;
   roundRect(ctx, x, y, w, h, 20);
   ctx.fill();
@@ -228,7 +310,7 @@ function drawMenu(t) {
   button(46, 392, 288, 74, '▶  MULAI TERBANG', startFlight, { primary: true, fontSize: 23 });
   button(46, 484, 138, 54, app.night ? '☀ Siang' : '🌙 Malam', () => { app.night = !app.night; }, { fontSize: 17 });
   button(196, 484, 138, 54, '⚙ Settings', () => { app.screen = 'settings'; }, { fontSize: 17 });
-  button(46, 552, 288, 62, '⬇ DOWNLOAD APK — GRATIS', () => { window.location.href = 'https://adyshinyo.github.io/kurir-langit/kurir-langit.apk'; }, { primary: true, fontSize: 18 });
+  button(46, 556, 172, 46, '⬇ APK', () => { window.location.href = 'https://adyshinyo.github.io/kurir-langit/kurir-langit.apk'; }, { fontSize: 17 });
 
   // Pesawat + pilot besar di tengah scene (POV pemain)
   drawSidePlane(ctx, 730, 300 + Math.sin(t * 2) * 7, 1.85, plane, paint, t);
@@ -253,9 +335,12 @@ function drawMenu(t) {
   ctx.fillStyle = 'rgba(6,44,92,0.82)';
   roundRect(ctx, 398, 596, 844, 62, 31); ctx.fill();
   ctx.fillStyle = '#ffd43b';
-  ctx.font = '900 19px Arial';
   ctx.textAlign = 'center';
-  ctx.fillText(`4  SIAP: ${pilot.name} • ${plane.name} • ${airport.code} ${airport.name} — ${airport.landmark}`, 820, 635);
+  const summary = `4  SIAP: ${pilot.name} • ${plane.name} • ${airport.code} ${airport.name} — ${airport.landmark}`;
+  let sfs = 19;
+  ctx.font = `900 ${sfs}px Arial`;
+  while (ctx.measureText(summary).width > 812 && sfs > 12) { sfs -= 1; ctx.font = `900 ${sfs}px Arial`; }
+  ctx.fillText(summary, 820, 635);
 }
 
 function panelShell(title) {
@@ -402,7 +487,7 @@ function drawRoutePanel() {
     ctx.fillText(`${a.code}  ${a.name}`, 466, ry + 32);
     ctx.font = '700 18px Arial';
     ctx.fillStyle = '#475569';
-    ctx.fillText(`${a.city} • ${a.landmark} • Level ${i + 1} ${'★'.repeat(i + 1)}`, 466, ry + 58);
+    ctx.fillText(`${a.city} • ${a.landmark} • Level ${i + 1} ${'★'.repeat(i + 1)}${app.routeStars[a.code] ? '  •  Rekormu: ' + '★'.repeat(app.routeStars[a.code]) + '☆'.repeat(3 - app.routeStars[a.code]) : ''}`, 466, ry + 58);
     ctx.textAlign = 'right';
     ctx.font = '800 18px Arial';
     ctx.fillStyle = '#f06414';
@@ -432,14 +517,14 @@ function drawRoutePanel() {
 function drawHelpPanel() {
   panelShell('CARA MAIN');
   const lines = [
-    '1. TAHAN Space / klik / sentuh = naik',
-    '2. LEPAS = turun, ↓ = menukik',
-    '3. ← → / A D = belok, Shift = throttle',
-    '4. Lewati ring bonus, hindari awan petir',
-    '5. Final: sejajarkan landasan, kecepatan hijau,',
-    '     sentuh zona hijau landasan',
-    '6. V = ganti POV chase / kokpit / bandara',
-    '7. P = pause. Antar paket ke hub, lanjut truk!',
+    '1. Tombol layar: NAIK / TURUN kiri, GAS / REM kanan',
+    '2. Geser jari kiri-kanan = belok (atau tahan layar = naik)',
+    '3. Keyboard: Space naik, ↓ menukik, ←→ belok, Shift gas',
+    '4. Controller: stick belok, A naik, B turun, RB gas, LB rem',
+    '5. Lewati ring bonus, hindari awan petir gelap',
+    '6. Final: kecepatan HIJAU, sentuh zona hijau landasan',
+    '7. Tombol KAMERA / V = POV, PAUSE / P = jeda',
+    '8. Antar paket ke hub, lanjut naik truk!',
   ];
   ctx.textAlign = 'left';
   ctx.fillStyle = '#1e3a5f';
@@ -457,13 +542,29 @@ function drawBoardPanel() {
     ctx.fillText('Skor terbaikmu tersimpan di sini.', 430, 244);
   } else {
     app.board.slice(0, 8).forEach((row, i) => {
-      ctx.font = '800 23px Arial';
+      ctx.font = '800 22px Arial';
       ctx.fillStyle = i === 0 ? '#f06414' : '#1e3a5f';
-      ctx.fillText(`${i + 1}. ${row.pilot} → ${row.airport}`, 430, 180 + i * 54);
+      const stars = row.stars ? ' ' + '★'.repeat(row.stars) + '☆'.repeat(3 - row.stars) : '';
+      ctx.fillText(`${i + 1}. ${row.pilot} → ${row.airport}${stars}`, 430, 176 + i * 50);
       ctx.textAlign = 'right';
-      ctx.fillText(`${row.score}`, 1170, 180 + i * 54);
+      ctx.fillText(`${row.score}`, 1170, 176 + i * 50);
+      ctx.font = '700 15px Arial';
+      ctx.fillStyle = '#64748b';
+      if (row.date) ctx.fillText(row.date, 1170, 176 + i * 50 + 20);
       ctx.textAlign = 'left';
     });
+    button(430, 596, 240, 52, '🗑 Reset Skor', () => {
+      if (app.boardResetArmed) {
+        app.board = [];
+        try { localStorage.removeItem('kurir-langit-board'); } catch { /* abaikan */ }
+        app.boardResetArmed = false;
+      } else app.boardResetArmed = true;
+    }, { fontSize: 16 });
+    if (app.boardResetArmed) {
+      ctx.fillStyle = '#c92a2a';
+      ctx.font = '800 17px Arial';
+      ctx.fillText('Tap sekali lagi untuk menghapus semua skor', 692, 630);
+    }
   }
 }
 
@@ -475,7 +576,10 @@ function drawFlightScene(t, dt) {
   const airport = state.airport;
   const night = state.night;
   const horizon = drawSky(ctx, W, H, airport, night, t);
-  // Cuaca hujan: garis hujan + awan gelap atas
+  // Awan mega mendung khas Cirebon melayang di langit penerbangan (parallax).
+  const mmOff = (state.travelled * 0.12) % 1500;
+  drawMegaMendungCloud(ctx, 1400 - mmOff, 96, 0.85, night ? '#274b7a' : '#1266c9', '#a8dcff');
+  drawMegaMendungCloud(ctx, 1400 - ((mmOff + 760) % 1500), 150, 0.6, night ? '#3a2c5a' : '#f06414', '#ffc46b');
   drawLandmarkLayer(ctx, airport, horizon, W, state.travelled, night);
   drawTerrain(ctx, W, H, horizon, airport, state.travelled, state.lateral, night);
   if (app.view !== 'tower') {
@@ -490,9 +594,10 @@ function drawFlightScene(t, dt) {
     ctx.fillRect(0, 0, W, horizon);
   }
 
-  const gustShake = Math.min(0.35, Math.abs(state.windGust) / 60) + (state.weather === 'hujan' ? 0.12 : 0);
-  const shakeX = (Math.random() - 0.5) * (app.shake * 22 + gustShake * 14);
-  const shakeY = (Math.random() - 0.5) * (app.shake * 16 + gustShake * 10);
+  const frozen = app.hideHud; // pause: frame beku, tanpa shake acak
+  const gustShake = frozen ? 0 : Math.min(0.35, Math.abs(state.windGust) / 60) + (state.weather === 'hujan' ? 0.12 : 0);
+  const shakeX = frozen ? 0 : (Math.random() - 0.5) * (app.shake * 22 + gustShake * 14);
+  const shakeY = frozen ? 0 : (Math.random() - 0.5) * (app.shake * 16 + gustShake * 10);
 
   if (app.view === 'chase') {
     const px = W / 2 + state.lateral * 90 + shakeX;
@@ -546,41 +651,74 @@ function drawFlightScene(t, dt) {
   }
 
   updateAndDrawParticles(ctx, app.particles, dt);
-  drawFlightHud(ctx, W, H, state, app.view);
+  app.holdZones = [];
+  if (app.hideHud) return; // pause: HUD + kontrol disembunyikan
+  drawFlightHud(ctx, W, H, state, app.view, { viewLabelTimer: app.viewLabelTimer, bigText: app.bigText });
+  // Banner radio ATC kecil di bawah kompas
+  if (app.atcTimer > 0 && app.atcText) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, app.atcTimer);
+    ctx.font = '800 16px "Courier New", monospace';
+    const tw = Math.min(760, ctx.measureText(app.atcText).width + 92);
+    ctx.fillStyle = 'rgba(4,32,20,0.85)';
+    roundRect(ctx, W / 2 - tw / 2, 96, tw, 36, 18); ctx.fill();
+    ctx.strokeStyle = 'rgba(46,230,107,0.7)'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.fillStyle = '#7dffb0';
+    ctx.textAlign = 'center';
+    ctx.fillText(`ATC: ${app.atcText}`, W / 2, 120);
+    ctx.restore();
+  }
   if (app.tutorialTimer > 0) {
     ctx.fillStyle = 'rgba(6,44,92,0.82)';
-    roundRect(ctx, W / 2 - 330, H - 118, 660, 62, 31); ctx.fill();
+    roundRect(ctx, W / 2 - 360, H - 196, 720, 54, 27); ctx.fill();
     ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
-    ctx.font = `900 ${app.bigText ? 24 : 20}px Arial`;
-    ctx.fillText('TAHAN = naik  •  LEPAS = turun  •  geser kiri/kanan = belok', W / 2, H - 78);
+    ctx.font = `900 ${app.bigText ? 23 : 19}px Arial`;
+    ctx.fillText('NAIK/TURUN kiri • GAS/REM kanan • geser = belok', W / 2, H - 162);
   }
-  // Tombol overlay transparan bulat: pause, view, menu
-  overlayButton(52, 156, 25, '⏸', () => { app.screen = 'paused'; });
-  overlayButton(52, 218, 25, '📷', cycleView);
-  overlayButton(52, 280, 25, '☰', () => { app.screen = 'paused'; });
-  // Kontrol sentuh: tahan area bawah = naik (indikator)
-  if (app.pointerHold) {
-    ctx.fillStyle = 'rgba(255,122,26,0.85)';
-    ctx.beginPath(); ctx.arc(W / 2, H - 96, 30, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 15px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText('NAIK', W / 2, H - 91);
-  }
+  // Tombol overlay besar berlabel (diameter 68 canvas ≈ 45px di HP)
+  overlayButton(58, 176, 34, '❚❚', 'PAUSE', enterPause);
+  overlayButton(58, 262, 34, '◉', 'KAMERA', cycleView);
+  // Kontrol sentuh transparan bulat berlabel
+  touchButton(96, H - 196, 52, 'naik', '▲', 'NAIK', '#2e9e5b');
+  touchButton(96, H - 76, 52, 'turun', '▼', 'TURUN', '#1266c9');
+  touchButton(W - 96, H - 196, 52, 'gas', '»»', 'GAS', '#f06414');
+  touchButton(W - 96, H - 76, 52, 'rem', '■', 'REM', '#c92a2a');
 }
 
-function overlayButton(x, y, r, label, action) {
+function touchButton(x, y, r, key, icon, label, color) {
+  app.holdZones.push({ x, y, r, key });
+  const active = app.touch[key];
+  ctx.save();
+  ctx.globalAlpha = active ? 0.92 : 0.58;
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = active ? '#ffe066' : 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = active ? 4.5 : 2.6;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.font = '900 24px Arial';
+  ctx.fillText(icon, x, y - 2);
+  ctx.font = '900 17px Arial';
+  ctx.fillText(label, x, y + 24);
+  ctx.restore();
+}
+
+function overlayButton(x, y, r, icon, label, action) {
   app.buttons.push({ x: x - r, y: y - r, w: r * 2, h: r * 2, action });
   ctx.save();
-  ctx.fillStyle = 'rgba(6,44,92,0.62)';
+  ctx.fillStyle = 'rgba(6,44,92,0.66)';
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2.2;
   ctx.stroke();
-  ctx.font = `${r}px Arial`;
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x, y + 1);
+  ctx.font = '900 22px Arial';
+  ctx.fillText(icon, x, y + 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 11.5px Arial';
+  ctx.fillText(label, x, y + 21);
   ctx.restore();
 }
 
@@ -601,7 +739,8 @@ function drawRain(t) {
   ctx.strokeStyle = 'rgba(190,225,255,0.55)';
   ctx.lineWidth = 2;
   ctx.lineCap = 'round';
-  for (let i = 0; i < 170; i++) {
+  const drops = app.quality === 'ringan' ? 80 : 170;
+  for (let i = 0; i < drops; i++) {
     const x = ((i * 149 + t * 420) % (W + 80)) - 40;
     const y = ((i * 97 + t * 780) % H);
     ctx.beginPath();
@@ -732,19 +871,24 @@ function dimOverlay() {
 }
 
 function drawPaused() {
-  drawFlightScene(app.time, 0);
+  app.hideHud = true;
+  drawFlightScene(app.pauseTime, 0); // frame beku
+  app.hideHud = false;
   app.buttons = [];
+  app.holdZones = [];
   ctx.setTransform(app.renderScale, 0, 0, app.renderScale, 0, 0);
   dimOverlay();
-  panelBox(W / 2 - 220, 150, 440, 420);
-  drawKurirLangitLogo(ctx, W / 2, 238, 66, app.time);
+  panelBox(W / 2 - 220, 118, 440, 484);
+  drawKurirLangitLogo(ctx, W / 2, 206, 66, app.pauseTime);
   ctx.fillStyle = '#083a75';
   ctx.font = '900 30px Arial';
   ctx.textAlign = 'center';
-  ctx.fillText('PAUSE', W / 2, 338);
-  button(W / 2 - 150, 362, 300, 54, '▶  LANJUT TERBANG', () => { app.screen = 'flying'; }, { primary: true, fontSize: 18 });
-  button(W / 2 - 150, 428, 300, 48, '↻  Ulang Rute', startFlight, { fontSize: 16 });
-  button(W / 2 - 150, 486, 300, 48, '🏠  Kembali ke Menu', () => { app.screen = 'menu'; app.menuPanel = null; }, { fontSize: 16 });
+  ctx.fillText('PAUSE', W / 2, 306);
+  button(W / 2 - 150, 330, 300, 54, '▶  LANJUT TERBANG', resumeFlight, { primary: true, fontSize: 18 });
+  button(W / 2 - 150, 396, 300, 48, '↻  Ulang Rute', startFlight, { fontSize: 16 });
+  button(W / 2 - 150, 454, 300, 48, audio.enabled ? '🔊  Suara: ON' : '🔇  Suara: OFF',
+    () => { audio.enabled = !audio.enabled; if (audio.enabled) audio.ensureStarted(); else audio.setFlightSound(0, 0, false); }, { fontSize: 16 });
+  button(W / 2 - 150, 512, 300, 48, '🏠  Kembali ke Menu', () => { app.screen = 'menu'; app.menuPanel = null; }, { fontSize: 16 });
 }
 
 function drawSettings() {
@@ -777,7 +921,7 @@ function drawSettings() {
       { selected: value, fontSize: 15 });
   });
   button(W / 2 - 130, 634, 260, 44, '✓  SIMPAN & KEMBALI', () => {
-    app.screen = app.flight && app.flight.phase === 'flying' ? 'paused' : 'menu';
+    if (app.flight && app.flight.phase === 'flying') { app.screen = 'paused'; app.pauseTime = app.time; } else app.screen = 'menu';
   }, { primary: true, fontSize: 16 });
 }
 
@@ -815,7 +959,8 @@ function drawEnded(t) {
   }
   updateAndDrawParticles(ctx, app.particles, 1 / 60);
 
-  panelBox(W / 2 - 330, 54, 660, landed ? 470 : 380, 'rgba(255,255,255,0.96)');
+  dimOverlay();
+  panelBox(W / 2 - 310, 40, 620, landed ? 448 : 366, 'rgba(255,255,255,0.96)');
   drawKurirLangitLogo(ctx, W / 2 - 246, 132, 56, t);
   ctx.textAlign = 'left';
   ctx.fillStyle = landed ? '#1d8a4c' : '#c92a2a';
@@ -825,9 +970,15 @@ function drawEnded(t) {
   ctx.font = '800 17px Arial';
   if (landed) {
     const stars = '★'.repeat(state.stars) + '☆'.repeat(3 - state.stars);
+    const grade = state.score >= 3400 ? 'S' : state.score >= 2900 ? 'A' : state.score >= 2400 ? 'B' : state.score >= 1900 ? 'C' : 'D';
     ctx.fillStyle = '#f59f00';
     ctx.font = '900 34px Arial';
     ctx.fillText(stars, W / 2 - 140, 156);
+    ctx.fillStyle = grade === 'S' ? '#f06414' : '#1266c9';
+    ctx.font = '900 40px Arial';
+    ctx.textAlign = 'right';
+    ctx.fillText(`GRADE ${grade}`, W / 2 + 272, 158);
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#1e3a5f';
     ctx.font = '800 16.5px Arial';
     const b = state.breakdown;
@@ -870,9 +1021,13 @@ function drawEnded(t) {
     ctx.font = '900 22px Arial';
     ctx.fillText(`Skor: ${state.score}   Ring: ${state.ringsTaken}/7`, W / 2 - 292, 340);
   }
-  const btnY = landed ? 548 : 458;
-  button(W / 2 - 300, btnY, 286, 56, '↻  TERBANG LAGI (R)', startFlight, { primary: true, fontSize: 17 });
-  button(W / 2 + 14, btnY, 286, 56, '🏠  MENU PILOT (M)', () => { app.screen = 'menu'; app.menuPanel = null; }, { fontSize: 17 });
+  const btnY = landed ? 512 : 432;
+  button(W / 2 - 300, btnY, 196, 56, '↻  LAGI (R)', startFlight, { primary: true, fontSize: 16 });
+  button(W / 2 - 94, btnY, 196, 56, '➡  RUTE BERIKUTNYA', () => {
+    app.airportIndex = (app.airportIndex + 1) % AIRPORTS.length;
+    startFlight();
+  }, { fontSize: 15 });
+  button(W / 2 + 112, btnY, 188, 56, '🏠  MENU (M)', () => { app.screen = 'menu'; app.menuPanel = null; }, { fontSize: 16 });
 }
 
 function wrapText(text, x, y, maxWidth, lineHeight) {
@@ -914,7 +1069,9 @@ function handleFlightEvents() {
         'Final approach, jaga glide path, kecepatan hijau.',
         'Cleared to land! Landasan bebas, truk hub menunggu.',
       ];
-      audio.speakAtc(lines[ev.stage] || lines[0]);
+      app.atcText = lines[ev.stage] || lines[0];
+      app.atcTimer = 4.5;
+      audio.speakAtc(app.atcText);
     } else if (ev.type === 'weather') {
       if (ev.weather === 'hujan') state.message = 'Cuaca berubah: hujan ringan, angin menguat';
       else if (ev.weather === 'berawan') state.message = 'Cuaca berubah: berawan';
@@ -948,6 +1105,11 @@ function finishToEnded() {
   audio.setFlightSound(0, 0, false);
   if (state.phase === 'landed' && !app.endSaved) {
     app.endSaved = true;
+    const prevStars = app.routeStars[state.airport.code] || 0;
+    if (state.stars > prevStars) {
+      app.routeStars[state.airport.code] = state.stars;
+      try { localStorage.setItem('kurir-langit-route-stars', JSON.stringify(app.routeStars)); } catch { /* abaikan */ }
+    }
     app.board = saveLeaderboard(window.localStorage, {
       pilot: `${state.pilot.name} "${state.pilot.callsign}"`,
       airport: state.airport.code,
@@ -965,6 +1127,7 @@ function finishToEnded() {
 function setupShot() {
   if (!shotMode) return false;
   if (shotMode === 'settings') { app.screen = 'settings'; return true; }
+  if (shotMode === 'board') { app.screen='menu'; app.menuPanel='board'; return true; }
   if (shotMode.startsWith('menu')) {
     app.screen = 'menu';
     app.airportIndex = 3;
@@ -973,7 +1136,7 @@ function setupShot() {
     return true;
   }
   const { pilot, plane, airport } = selected();
-  if (shotMode === 'chase' || shotMode === 'cockpit' || shotMode === 'tower' || shotMode === 'ended') {
+  if (['chase','cockpit','tower','ended','pause'].includes(shotMode)) {
     app.airportIndex = shotMode === 'cockpit' ? 1 : 3;
     const sel = selected();
     app.flight = createFlight({
@@ -981,7 +1144,7 @@ function setupShot() {
       daily: app.daily, seed: 19, night: shotMode === 'tower',
     });
     const s = app.flight;
-    if (shotMode === 'chase') {
+    if (shotMode === 'chase' || shotMode === 'pause') {
       s.travelled = sel.airport.distance - 980;
       s.distance = 980;
       s.altitude = 78;
@@ -997,6 +1160,10 @@ function setupShot() {
       s.messageTimer = 99;
       app.view = 'chase';
       app.screen = 'flying';
+      app.atcText = 'DPS Tower, paket Kurir Langit, lanjutkan pendekatan.';
+      app.atcTimer = 99;
+      app.viewLabelTimer = 99;
+      if (shotMode === 'pause') { app.screen = 'paused'; app.pauseTime = 3; }
     } else if (shotMode === 'cockpit') {
       s.travelled = sel.airport.distance - 720;
       s.distance = 720;
@@ -1064,6 +1231,21 @@ function frame(ts) {
     const state = app.flight;
     if (!shotMode) {
       if (app.tutorialTimer > 0) { app.tutorialTimer -= dt; if (app.tutorialTimer <= 0 && !app.tutorialDone) { app.tutorialDone = true; savePrefs(); } }
+      if (app.viewLabelTimer > 0) app.viewLabelTimer -= dt;
+      if (app.atcTimer > 0) app.atcTimer -= dt;
+      if (app.stormWarnCooldown > 0) app.stormWarnCooldown -= dt;
+      // Peringatan awan petir sebelum kena: awan badai di depan & sejalur.
+      const danger = state.clouds.find((c) => c.storm && !c.hit
+        && c.z - state.travelled > 260 && c.z - state.travelled < 780
+        && Math.abs(c.x / 150 - state.lateral) < 0.75
+        && Math.abs(c.alt - state.altitude) < 130);
+      if (danger && app.stormWarnCooldown <= 0) {
+        app.stormWarnCooldown = 4;
+        state.message = '⚠ AWAN PETIR DI DEPAN — belok / ubah ketinggian!';
+        state.messageTimer = 2.2;
+        audio.warning();
+        if (app.vibrate && navigator.vibrate) navigator.vibrate(30);
+      }
       stepFlight(state, readInput(), dt);
       handleFlightEvents();
       audio.setFlightSound(state.throttle, state.speed, state.phase === 'flying' || state.phase === 'rolling', state.windGust);
@@ -1073,6 +1255,7 @@ function frame(ts) {
     if (app.screen === 'flying') drawFlightScene(app.time, dt);
     else if (app.screen === 'ended') drawEnded(app.time);
   } else if (app.screen === 'paused') {
+    if (!shotMode) pollGamepad();
     drawPaused();
   } else if (app.screen === 'ended') {
     drawEnded(app.time);
